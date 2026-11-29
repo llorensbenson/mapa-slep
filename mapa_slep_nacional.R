@@ -23,6 +23,7 @@ archivo_nacional <- "base_nacional_comunas_2015_2025.csv"
 archivo_rm       <- if (file.exists("planilla_unica_Chile_2015_2025.xlsx")) "planilla_unica_Chile_2015_2025.xlsx" else "planilla_unica_RM_2015_2025.xlsx"
 archivo_salida   <- "mapa.html"        # solo el mapa, a página completa (para el sitio web)
 link_metodologia <- "index.html"       # página con la nota metodológica (el Rmd tejido); "" = sin link
+archivo_experimental <- "mapa_experimental.html"  # versión de prueba con zoom de dos dedos en celular; "" = no generarla
 
 # Comunas insulares que no se dibujan (alejan el zoom de su región); siguen en los datos
 comunas_no_dibujadas <- c("05201" = "Isla de Pascua", "05104" = "Juan Fernández")
@@ -214,7 +215,13 @@ regiones <- comunas |>
       "<b>Comunas en SLEP:</b> ", n_slep, " de ", n_comunas, "<br>",
       "<b>Matrícula pública en SLEP:</b> ", pct_slep, "%",
       ifelse(sleps == "", "", paste0("<br><b>SLEP:</b> ", sleps)),
-      "<br><i>Clic para ver sus comunas</i>")
+      "<br><i>Clic para ver sus comunas</i>"),
+    # línea de resumen que se muestra bajo el título al entrar a la región
+    # (en celular reemplaza al hover, que ahí no se muestra)
+    resumen = paste0(
+      "<b>", n_slep, " de ", n_comunas, "</b> comunas en SLEP · <b>", pct_slep,
+      "%</b> de la matrícula pública en SLEP",
+      ifelse(sleps == "", "", paste0(" · SLEP: ", sleps)))
   )
 
 ## ---- geometria ----
@@ -260,25 +267,26 @@ datos_js <- list(
   anios   = anios,
   pol_reg = pol_reg,
   pol_com = pol_com,
-  reg     = por_anio(regiones, c("codigo_region", "pct_slep", "hover")),
+  reg     = por_anio(regiones, c("codigo_region", "pct_slep", "hover", "resumen")),
   com     = por_anio(comunas |> filter(codigo_comuna %in% geo_com$id),
                      c("codigo_comuna", "codigo_region", "color", "hover")),
   nombres_reg  = setNames(as.list(unique(regiones$nombre_region)), unique(regiones$codigo_region)),
   colores      = as.list(colores_adm),
   fichas       = fichas,
-  no_dibujadas = c(unname(comunas_no_dibujadas), "las islas Desventuradas")
+  no_dibujadas = c(unname(comunas_no_dibujadas), "las islas Desventuradas"),
+  zoom_gestos  = FALSE   # TRUE solo en la versión experimental (ver exportar)
 )
 
 ## ---- mapa ----
 # El widget parte vacío; el JavaScript dibuja la vista nacional o regional
-widget <- plot_ly(type = "scatter", mode = "lines", x = numeric(0), y = numeric(0),
+mapa_base <- plot_ly(type = "scatter", mode = "lines", x = numeric(0), y = numeric(0),
                   height = 820) |>
   layout(font = list(family = "Titillium Web"),
          margin = list(l = 0, r = 0, t = 10, b = 0),
          hoverlabel = list(bgcolor = "#FAF7F0", align = "left",
                            font = list(family = "Titillium Web", size = 12))) |>
   # Botones de zoom (+, −, encuadre inicial) para comunas pequeñas; doble clic también
-  # vuelve al encuadre de la región. En celular se puede además pellizcar la pantalla
+  # vuelve al encuadre de la región
   config(displaylogo = FALSE, displayModeBar = TRUE, scrollZoom = FALSE,
          modeBarButtons = list(list("zoomIn2d", "zoomOut2d", "resetScale2d")))
 
@@ -286,6 +294,10 @@ js <- "
 function(el, x, D) {
   var gd = el, estado = {anio: D.anios[D.anios.length - 1], region: null, comuna: null, comparar: [], variable: 'mat_pub'};
   el.style.width = '100%'; el.style.maxWidth = '100%';   // en el Rmd el widget trae un ancho fijo
+  // Pantallas táctiles (celular, tablet): sin hover. Un toque deja el cuadro pegado
+  // sobre el mapa, así que ahí la información va en la línea de resumen y en la ficha
+  var tactil = !!(window.matchMedia && window.matchMedia('(hover: none)').matches);
+  var gestos = !!D.zoom_gestos && tactil;
   // ---- barra de controles: volver, título, slider de año, leyenda ----
   var barra = document.createElement('div');
   barra.style.cssText = 'font-family:\"Titillium Web\",sans-serif;display:flex;flex-wrap:wrap;' +
@@ -299,6 +311,11 @@ function(el, x, D) {
     '\" step=\"1\" value=\"' + estado.anio + '\" style=\"width:220px;accent-color:#2C5F6F\"><b id=\"anio_txt\"></b></label>' +
     '<span id=\"leyenda\" style=\"font-size:13px;color:#444\"></span>';
   el.parentNode.insertBefore(barra, el);
+  // ---- línea de resumen de la región (bajo la barra; visible en todos los dispositivos) ----
+  var resumen = document.createElement('div');
+  resumen.style.cssText = 'font-family:\"Titillium Web\",sans-serif;font-size:13px;color:#333;' +
+    'padding:2px 4px 6px;display:none';
+  el.parentNode.insertBefore(resumen, el);
   var nota = document.createElement('div');
   nota.style.cssText = 'font-family:\"Titillium Web\",sans-serif;font-size:12px;color:#777;margin-top:4px';
   el.parentNode.insertBefore(nota, el.nextSibling);
@@ -455,7 +472,7 @@ function(el, x, D) {
 
   function poligono(p, color, texto, ancho) {
     return {type: 'scatter', mode: 'lines', x: p.x, y: p.y, fill: 'toself', fillcolor: color,
-            line: {color: 'white', width: ancho}, hoveron: 'fills', hoverinfo: 'text',
+            line: {color: 'white', width: ancho}, hoveron: 'fills', hoverinfo: tactil ? 'none' : 'text',
             text: texto, showlegend: false};
   }
   function ejes(trazos) {
@@ -489,7 +506,8 @@ function(el, x, D) {
       $('volver').style.display = 'none';
       $('leyenda').innerHTML = '% de la matrícula pública en SLEP:' +
         caja('#EEEAE0', '0%') + caja(colorPct(25), '25%') + caja(colorPct(50), '50%') + caja(colorPct(100), '100%');
-      nota.innerHTML = 'Haz clic en una región para ver sus comunas.';
+      nota.innerHTML = (tactil ? 'Toca' : 'Haz clic en') + ' una región para ver sus comunas.';
+      resumen.style.display = 'none';
     } else {
       var C = D.com[a];
       C.codigo_region.forEach(function(r, i) {
@@ -500,18 +518,28 @@ function(el, x, D) {
         trazos.push(t); ids.push(c);
       });
       $('titulo').textContent = D.nombres_reg[estado.region];
+      var R2 = D.reg[a], k = R2.codigo_region.indexOf(estado.region);
+      resumen.innerHTML = k < 0 ? '' : a + ': ' + R2.resumen[k];
+      resumen.style.display = k < 0 ? 'none' : '';
       $('volver').style.display = '';
       $('leyenda').innerHTML = Object.keys(D.colores).map(function(k) { return caja(D.colores[k], k); }).join('');
       nota.innerHTML = (estado.region === '05' ? 'No se dibujan ' + D.no_dibujadas.join(' ni ') +
         ' (islas oceánicas). ' : '') +
         'Montos en pesos de 2025; en un SLEP, ingresos y deuda son del servicio completo.' +
-        ' Haz clic en una comuna para ver su ficha.';
+        (tactil ? ' Toca' : ' Haz clic en') + ' una comuna para ver su ficha.';
     }
     gd._ids = ids;
-    var lay = Object.assign({}, gd.layout, ejes(trazos), {dragmode: 'pan', autosize: false, width: el.clientWidth || 760,
+    var lay = Object.assign({}, gd.layout, ejes(trazos), {dragmode: gestos ? false : 'pan', autosize: false, width: el.clientWidth || 760,
                      // el zoom se mantiene al mover el año y se reinicia al cambiar de región
                      uirevision: estado.region || 'chile'});
     el.style.height = lay.height + 'px';   // el contenedor del widget acompaña al alto
+    gd._rango0 = {x: lay.xaxis.range.slice(), y: lay.yaxis.range.slice()};
+    var vista = estado.region || 'chile';
+    if (gestos && gd._vista === vista && gd._fullLayout) {   // mantener el zoom de dos dedos al mover el año o abrir una ficha
+      lay.xaxis = Object.assign({}, lay.xaxis, {range: gd._fullLayout.xaxis.range.slice()});
+      lay.yaxis = Object.assign({}, lay.yaxis, {range: gd._fullLayout.yaxis.range.slice()});
+    }
+    gd._vista = vista;
     Plotly.react(gd, trazos, lay);
     renderFicha();
     renderComp();
@@ -520,6 +548,7 @@ function(el, x, D) {
   $('anio').addEventListener('input', function() { estado.anio = +this.value; dibujar(); });
   $('volver').addEventListener('click', function() { estado.region = null; estado.comuna = null; dibujar(); });
   gd.on('plotly_click', function(ev) {
+    if (gd._finGesto && Date.now() - gd._finGesto < 600) return;   // al soltar un gesto de dos dedos
     var id = gd._ids[ev.points[0].curveNumber];
     if (!estado.region) { estado.region = id; dibujar(); return; }
     estado.comuna = (estado.comuna === id) ? null : id;   // segundo clic en la misma comuna la cierra
@@ -528,10 +557,59 @@ function(el, x, D) {
   });
   // al girar el celular o cambiar el ancho de la ventana, se vuelve a encuadrar
   var t0; window.addEventListener('resize', function() { clearTimeout(t0); t0 = setTimeout(dibujar, 200); });
+
+  // ---- EXPERIMENTAL: zoom y desplazamiento con dos dedos (solo pantallas táctiles) ----
+  // Un dedo sigue moviendo la página; dos dedos acercan/alejan y mueven el mapa.
+  function iniciarGestos() {
+    el.style.touchAction = 'pan-x pan-y';     // el navegador no hace su propio pellizco aquí
+    var g = null, pend = null;
+    function punto(ts) {
+      var a = ts[0], b = ts[1];
+      return {x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2,
+              d: Math.max(10, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY))};
+    }
+    function area() {
+      var r = el.getBoundingClientRect(), s = gd._fullLayout._size;
+      return {l: r.left + s.l, t: r.top + s.t, w: s.w, h: s.h};
+    }
+    el.addEventListener('touchstart', function(e) {
+      if (e.touches.length !== 2) return;
+      e.preventDefault();
+      var xa = gd._fullLayout.xaxis.range, ya = gd._fullLayout.yaxis.range, p = punto(e.touches), A = area();
+      g = {p: p, A: A, xr: xa.slice(), yr: ya.slice(),
+           // punto del mapa (en grados) que queda bajo el centro de los dedos
+           X: xa[0] + (p.x - A.l) / A.w * (xa[1] - xa[0]),
+           Y: ya[1] - (p.y - A.t) / A.h * (ya[1] - ya[0])};
+    }, {passive: false, capture: true});
+    el.addEventListener('touchmove', function(e) {
+      if (!g || e.touches.length !== 2) return;
+      e.preventDefault(); e.stopPropagation();
+      var p = punto(e.touches), A = g.A, w0 = gd._rango0.x[1] - gd._rango0.x[0];
+      var s = g.p.d / p.d, w = (g.xr[1] - g.xr[0]) * s;
+      w = Math.min(w0 * 1.3, Math.max(w0 / 80, w)); s = w / (g.xr[1] - g.xr[0]);   // límites de zoom
+      var h = (g.yr[1] - g.yr[0]) * s;
+      var x0 = g.X - (p.x - A.l) / A.w * w, y1 = g.Y + (p.y - A.t) / A.h * h;
+      pend = {'xaxis.range': [x0, x0 + w], 'yaxis.range': [y1 - h, y1]};
+      if (!g.raf) g.raf = requestAnimationFrame(function() {
+        if (g) g.raf = null;
+        if (pend) { Plotly.relayout(gd, pend); pend = null; }
+      });
+    }, {passive: false, capture: true});
+    el.addEventListener('touchend', function(e) { if (g && e.touches.length < 2) { g = null; gd._finGesto = Date.now(); } }, true);
+    var aviso = document.createElement('div');
+    aviso.style.cssText = 'font-family:\"Titillium Web\",sans-serif;font-size:12px;color:#8A5A00;' +
+      'background:#FFF4DC;border:1px solid #F0D9A8;border-radius:4px;padding:4px 8px;margin:4px 0';
+    aviso.textContent = 'Versión experimental: usa dos dedos para acercar, alejar y mover el mapa; ' +
+      'con un dedo se desplaza la página. El botón ⌂ vuelve al encuadre inicial.';
+    el.parentNode.insertBefore(aviso, el);
+  }
+  // sin doble toque para reencuadrar: al soltar un pellizco y tocar una comuna, Plotly lo
+  // leería como doble toque y perdería el zoom (el botón ⌂ cumple esa función)
+  if (gestos) { gd._context.doubleClick = false; iniciarGestos(); }
   dibujar();
 }"
 
-widget <- htmlwidgets::onRender(widget, js, data = datos_js)
+widget <- htmlwidgets::onRender(mapa_base, js, data = datos_js)
 
 ## ---- exportar ----
 exportar_mapa <- function(w, archivo) {
@@ -563,4 +641,12 @@ exportar_mapa <- function(w, archivo) {
   message("Mapa guardado en: ", normalizePath(archivo))
 }
 
-if (!isTRUE(getOption("knitr.in.progress"))) exportar_mapa(widget, archivo_salida)
+if (!isTRUE(getOption("knitr.in.progress"))) {
+  exportar_mapa(widget, archivo_salida)
+  # Versión EXPERIMENTAL (no oficial): igual al mapa, más zoom con dos dedos en celular
+  if (nzchar(archivo_experimental)) {
+    datos_exp <- datos_js
+    datos_exp$zoom_gestos <- TRUE
+    exportar_mapa(htmlwidgets::onRender(mapa_base, js, data = datos_exp), archivo_experimental)
+  }
+}
